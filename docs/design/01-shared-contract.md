@@ -71,6 +71,7 @@ MCP 仕様（RFC 8707 Resource Indicators）も宛先の限定を求めている
 - 権限の中身は **トークンに入れない**（途中変更・失効を反映するため）。権限は交換で取得する。
 - MCP は受信時に署名・`aud`・`exp` をローカルで確認し、明らかに不正なものは交換せずに拒否する。
 - 最終的な有効性は交換で判断する。
+- **有効期限（`exp`）はセッションの上限（延長できる最大時刻）に合わせる（案）**。Agent SDK の `headers` は起動時に固定されるため、途中でトークンを差し替えない前提にする。延長は認可サーバー側のセッション期限を延ばすだけで、トークンの再発行は不要。実際の有効性（終了・打ち切り・期限）は交換で判断する。
 
 ## 3. 交換 API
 
@@ -126,8 +127,20 @@ POST /oauth/token-exchange
 | `session.revoked` / `session.ended` | キャッシュ破棄、実行中クエリの取り消し、結果ハンドル削除、作業用 DB 破棄 |
 | `session.tools_changed` | キャッシュ破棄、`notifications/tools/list_changed` を送る |
 
-- 配送: 各 MCP の受信口へ mTLS + 署名付き Webhook。複数台構成では共有バスで各台に配る。
+- 配送: 各 MCP の受信口（§8 の登録で伝える）へ mTLS + 署名付き Webhook。複数台構成では共有バスで各台に配る。
+- 配送の性質: 少なくとも 1 回（重複あり）。各イベントに `event_id` と `sid`、セッション状態の版（`session_version`）を付け、MCP は `event_id` で重複を捨て、古い版は無視する。
 - 取りこぼし対策: 各 MCP は判定キャッシュの TTL と、セッション期限による定期掃除を併用する。
+
+### 4.1 セッション状態の照会（MCP → 認可サーバー）
+
+定期掃除で作業用 DB などを消す前に、MCP はセッションが本当に終わったかを認可サーバーに確かめる（延長されたセッションの資源を誤って消さないため）。
+
+```http
+GET /sessions/{sid}/status   (mTLS: 呼び出し元 MCP)
+→ { "sid": "s_abc", "state": "active | ended | revoked", "expires_at": "…", "session_version": 7 }
+```
+
+呼べるのは、そのセッションで交換実績のある MCP だけ。返すのは状態と期限だけで、権限の中身は返さない。
 
 ## 5. ツール一覧の出し分け
 
@@ -197,3 +210,63 @@ MCP 固有の `detail`:
 { "code": "OUT_OF_RANGE", "reason": "推定スキャン行数 4.2 億行が上限 1,000 万行を超えています",
   "retryable": false, "hint": "WHERE 句で order_date を絞るか、作業用 DB に集計済みデータをコピーしてください" }
 ```
+
+## 8. 境界 MCP の登録（マニフェスト）
+
+認可サーバーは、MCP ごとのツール名・制約の形・リソースを知らないと範囲を決められない。
+MCP を追加するたびに認可サーバーを改修しなくて済むよう、**各 MCP が自分の定義を認可サーバーに登録する**。
+
+```http
+PUT /mcp-registrations/{audience}   (mTLS: client = database-mcp)
+```
+
+```jsonc
+{
+  "audience": "database-mcp",
+  "manifest_version": "2026-12-08.1",
+  "event_endpoint": "https://database-mcp.dmz.internal/events",
+  "tools": [
+    { "name": "query_run",
+      "constraints_schema": {                       // JSON Schema。範囲を決める画面・API はこれから作る
+        "connections": { "type": "array", "items": { "$ref": "#/resources/connection" } },
+        "max_rows_returned": { "type": "integer", "maximum": 100000, "default": 10000 },
+        "max_estimated_rows_scanned": { "type": "integer", "maximum": 100000000, "default": 10000000 },
+        "statement_timeout": { "type": "string", "default": "30s" } } },
+    { "name": "scratch_copy", "constraints_schema": { "profiles": { "type": "array" } } }
+  ],
+  "resources": {                                     // MCP 側が正。認可サーバーは ID だけ参照する
+    "connection": [ { "id": "prod-pg", "project": "sales-analytics", "description": "販売DB（レプリカ）" } ],
+    "scratch_profile": [ { "id": "pg-same-dialect", "project": "sales-analytics" } ]
+  }
+}
+```
+
+規則:
+
+1. マニフェストは **できることの宣言** であり、権限ではない。どのセッションに何を許すかは、利用者が認可サーバー上で決める。
+2. `constraints_schema` の `maximum` は、下流を守るために MCP（プロジェクト設定）が持つ上限。認可サーバーはこれを超える値を設定させない（MCP 側でも上限に丸める）。
+3. **リソースの実体（接続先のホスト等）は MCP 側の設定が正**。認可サーバーは ID だけを持ち、二重管理しない。
+4. 起動時・設定変更時に登録し直す。消えたツール・リソースを参照するセッションの範囲は、交換時に除外する。
+5. GitLab 側のプロジェクト（`gitlab:group/proj`）と database-mcp のプロジェクト（`project:sales-analytics`）は、別のリソースとして扱う。セッション発行時に、MCP ごとに使えるリソースを指定する。
+
+## 9. 下流資格情報の管理
+
+### 9.1 セッションに紐づく資格情報（agent 用）
+
+- 交換結果の `credentials` に **版（`version`）** を含める。MCP は版ごとに接続プールを持つ。
+- 下流で認証に失敗したら、キャッシュを使わずに **一度だけ交換し直す**。新しい版なら接続を張り替える。それでも失敗したら回復しないエラーとして返す（gitlab-mcp の PrAT と同じ扱い）。
+- ローテーションは認可サーバーが行う。DB の場合、agent 用ユーザーのパスワード変更には DB 側の権限が要るため、**agent 用ロールだけを変更できる専用のローテーション用アカウント**（PostgreSQL 16 以降なら対象ロールへの ADMIN OPTION のみ）を認可サーバーが持つ（案）。
+- PostgreSQL は 1 ロールに 1 パスワードのため、変更直後は古いパスワードで新しい接続を張れない（張ってある接続は使える）。上記の取り直しで追従する。失敗の瞬間も避けたい場合は、2 つのユーザーを交互に使う方式にする。
+
+### 9.2 MCP 自身が動くための資格情報（セッションに紐づかない）
+
+- 例: database-mcp が作業用インスタンスで DB とロールを作るための管理用資格情報。
+- 「鍵は認可サーバーが預かる」原則に合わせ、**認可サーバーで保管し、MCP 自身のクライアント認証（mTLS）で取得する**（案）。セッショントークンの交換とは別の口にする。
+
+```http
+POST /service-credentials   (mTLS: client = database-mcp)
+{ "ref": "scratch-pg-admin" }
+→ { "ref": "scratch-pg-admin", "kind": "postgres", "version": "…", "secret": { … }, "ttl": 3600 }
+```
+
+- 取得できるのは、マニフェスト登録時に宣言し、管理者が許可した `ref` だけ。

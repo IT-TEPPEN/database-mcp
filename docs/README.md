@@ -11,6 +11,7 @@ AI agent（初期は Claude Agent SDK / Claude Code）が、MCP 経由で安全�
 | [design/04-threat-model.md](design/04-threat-model.md) | 脅威モデル（範囲の外に出ること・示せなくなること）と対策 |
 | [design/05-tech-stack.md](design/05-tech-stack.md) | 言語・ライブラリ選定とサプライチェーン対策 |
 | [design/06-roadmap.md](design/06-roadmap.md) | フェーズ計画と未決事項 |
+| [design/07-communication.md](design/07-communication.md) | コンポーネント間の通信設計（シーケンス図） |
 
 ## 優先順位（合意済み）
 
