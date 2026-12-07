@@ -237,7 +237,8 @@ PUT /mcp-registrations/{audience}   (mTLS: client = database-mcp)
   "resources": {                                     // MCP 側が正。認可サーバーは ID だけ参照する
     "connection": [ { "id": "prod-pg", "project": "sales-analytics", "description": "販売DB（レプリカ）" } ],
     "scratch_profile": [ { "id": "pg-same-dialect", "project": "sales-analytics" } ]
-  }
+  },
+  "service_credentials": ["scratch-pg-admin"]        // MCP 自身が動くために要る資格情報（§9.2）
 }
 ```
 
