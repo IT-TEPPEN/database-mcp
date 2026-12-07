@@ -21,10 +21,11 @@ gitlab-mcp・database-mcp・今後の境界 MCP がすべて従う取り決め�
 
 - 1 agent に 1 セッション（`sid`）。
 - セッションに対し、**利用を許可した MCP ごとに 1 つ**、宛先（`aud`）を限定したトークンを発行する。
-- オーケストレーターは MCP ごとに別の環境変数で注入する（例: `DB_MCP_TOKEN`, `GITLAB_MCP_TOKEN`）。
+- トークンは MCP 設定ごとの `headers` で渡す。Agent SDK の `mcpServers` は MCP 設定ごとに `headers` を指定できるので、オーケストレーターがそれぞれのトークンを直接入れればよい。
+- `.mcp.json` を使う場合も `headers` 内の `${VAR}` は展開されるため、MCP ごとに別の環境変数（`DB_MCP_TOKEN`, `GITLAB_MCP_TOKEN`）で注入できる。
 
 ```jsonc
-// Claude Code の MCP 設定（例）
+// .mcp.json の例（Agent SDK の mcpServers も同じ形で、値を直接入れられる）
 {
   "mcpServers": {
     "database": { "type": "http", "url": "https://database-mcp.dmz.internal/mcp",
