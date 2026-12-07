@@ -30,8 +30,9 @@ connections:
     database: LegacySales
     credential_ref: legacy-mssql
 ontology: ontology/sales-analytics/   # 03 を参照
-limits:                              # 負荷の範囲。値は利用者・プロジェクトが決める
+limits:                              # 下流を守る既定値と上限（プロジェクトが設定）
   mode: shadow                       # shadow | enforce
+  # セッションごとの値は交換結果の constraints で受け取り、ここの値を上限とする
   max_rows_returned: 10000
   max_bytes_returned: 5MB
   statement_timeout: 30s
@@ -124,7 +125,8 @@ SQL Server:
 
 ### ③ 範囲の判定
 
-負荷の範囲（スキャン行数・コスト・返す行数・時間）は、git 側の「要求サイズ・時間の上限」と同じ位置付けで、値は利用者・プロジェクトが決める。
+下流（本番 DB）を守る操作の安全性の確保は database-mcp の役割である（[01 §1.1](01-shared-contract.md)）。
+負荷の範囲（スキャン行数・コスト・返す行数・時間）の値は、利用者がセッションごとのパラメータ（交換結果の `constraints`）で決め、プロジェクト設定の上限を超えない範囲で適用する。
 既定値の目安は、接続登録時の事前調査（[03 §4](03-semantic-layer.md)）で得た統計から出す。
 
 | 結果 | 例 |

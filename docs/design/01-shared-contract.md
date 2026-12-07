@@ -26,6 +26,19 @@ gitlab-mcp・database-mcp・今後の境界 MCP がすべて従う取り決め�
 
 原則: **権限の知識は認可サーバーに集める。** MCP はドメインのメタデータがないと判断できないことだけを判断する。
 
+### 1.1 下流を守る操作の安全性は各 MCP の役割
+
+下流（GitLab、DB など）に過大な負荷をかけない、壊さないといった **操作の安全性の確保は、各 MCP の役割** とする。
+認可サーバーは「どのツールをどこまで使えるか」を決め、各 MCP は「そのツールを下流にとって安全な形で提供する」ことを引き受ける。
+
+| MCP | 安全性の確保の例 |
+|---|---|
+| gitlab-mcp | 一覧系 API のページ制御（件数上限・ページング）、負荷のかかる検索方式のツールは提供しない |
+| database-mcp | SELECT の実行計画を事前に確認し、大規模データの走査を範囲外とする。利用者が決めたパラメータ（返す行数・スキャン行数・タイムアウト等）で実行を制御する |
+
+パラメータの値は利用者側が決める。MCP は既定値と、下流を守るための上限（プロジェクトが設定）を持ち、
+セッションごとの値は交換結果の `constraints` で受け取る（上限を超える値は上限に丸める）。
+
 ## 2. トークン
 
 ### 2.1 発行単位
@@ -84,7 +97,8 @@ POST /oauth/token-exchange
   "session": { "sid": "s_abc", "requester": "user:yamada", "agent": "agent:analyst",
                "expires_at": "2026-12-07T13:00:00Z" },
   "tools": [                                  // 使えるツールと引数の範囲
-    { "name": "query_run", "constraints": { "connections": ["prod-pg"], "max_rows": 10000 } },
+    { "name": "query_run", "constraints": { "connections": ["prod-pg"], "max_rows_returned": 10000,
+                                            "max_estimated_rows_scanned": 10000000, "statement_timeout": "30s" } },
     { "name": "scratch_copy", "constraints": { "profiles": ["pg-same-dialect"] } }
   ],
   "credentials": [                            // 下流の資格情報（MCP 固有）
