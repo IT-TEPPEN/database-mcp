@@ -22,13 +22,23 @@ databases:
     engine: postgres
     host: replica.sales.internal     # 参照はリードレプリカを推奨
     database: sales
-    # 資格情報は space のグループの項目（db:postgres）から、host/port/database の一致で取り出す
+    roles:                           # 接続 = DB + 役割。権限の正は DB ユーザーの GRANT
+      - id: analyst
+        db_user: agent_sales_analyst # 資格情報は space の項目から host/port/database/user の一致で取り出す
+        description: 販売データの分析。顧客の連絡先列は権限なし
+      - id: finance
+        db_user: agent_sales_finance
+        description: 売上の集計。大きな表の走査を許す
+        limits_max: { max_estimated_rows_scanned: 100_000_000 }   # 役割ごとの上限（既定より大きくも小さくもできる）
   - id: legacy-sales-db
     engine: sqlserver
     host: legacy.internal
     database: LegacySales
+    roles:
+      - id: analyst
+        db_user: agent_legacy_reader
 ontology: ontology/                  # DB の ID ごと。03 を参照
-limits:                              # 下流を守る既定値と上限（プロジェクトが設定）
+limits:                              # 下流を守る既定値と上限（役割で上書きできる）
   mode: shadow                       # shadow | enforce
   # 許可ごとの値は authorization_details の limits で受け取り、ここの値を上限とする
   max_rows_returned: 10000

@@ -48,7 +48,7 @@ database-mcp が認可サーバー（IT-TEPPEN/auth）とどうやりとりす�
   "tools": ["catalog_overview", "catalog_search", "describe_entity", "describe_table",
             "query_plan", "query_run", "result_fetch", "result_profile",
             "scratch_create", "scratch_copy", "scratch_exec", "scratch_drop"],
-  "databases": ["sales-db"],              // database-mcp の設定にある DB の ID（§6 のリソース）
+  "connections": ["sales-db:analyst"],    // 接続＝DB の ID と役割（§4.3）。§6 のリソース
   "limits": {
     "max_rows_returned": 10000,
     "max_bytes_returned": 5000000,
@@ -69,7 +69,8 @@ database-mcp が認可サーバー（IT-TEPPEN/auth）とどうやりとりす�
 
 - 接続情報一式は、**渡す側（space）のグループの項目** として、種類 `db:postgres`（SQL Server は `db:sqlserver`。認可サーバーに追加を依頼する）で預ける。属性はホスト・ポート・データベース・ユーザー名、秘密の欄はパスワード。使い方は ①（仲介）。
 - database-mcp は、交換したトークンで `/api/v3/secrets` から **渡した側の分として** 取り出す（`sub`＝space、`act`＝database-mcp）。
-- 項目の ID は持たず、**条件で選ぶ取り出し** を使う：種類と、database-mcp の設定にある DB の属性（ホスト・ポート・データベース）が一致する項目を 1 つだけ選ぶ。0 件・2 件以上なら、理由付きで範囲外のエラーにする。
+- 項目の ID は持たず、**条件で選ぶ取り出し** を使う：種類と、接続（§4.3）に対応する属性 **ホスト・ポート・データベース・ユーザー名** が一致する項目を 1 つだけ選ぶ。0 件・2 件以上なら、理由付きで範囲外のエラーにする。
+- 同じ DB に役割の違う DB ユーザー（例：販売の分析用、経理の集計用）を預けてよい。どれを使うかは、ユーザー名まで一致させて選ぶ。
 - 返る「キャッシュしてよい秒数」を超えて持たない。下流で認証に失敗したら一度だけ取り直す（L2 が行う）。
 - **ローテーション**：預けた DB ユーザーが自分のパスワードを自分で変える（ADR-016 の 9。PostgreSQL の `ALTER ROLE`）。DB の管理者の資格情報は預けない。変更直後に古いパスワードで新しい接続が失敗したら、上の取り直しで追従する。
 - agent に見せない表・列は、この DB ユーザーに権限を与えないことで決める（space・プロジェクト側の責任）。
@@ -83,11 +84,19 @@ database-mcp が認可サーバー（IT-TEPPEN/auth）とどうやりとりす�
 
 | 置き場所 | 持つもの |
 |---|---|
-| database-mcp の設定（正） | DB の ID（例：`sales-db`）、エンジン、ホスト・ポート・データベース、上限（`limits` の最大）、オントロジーの場所、作業用 DB のプロファイル |
-| 認可サーバー（API の登録） | DB の ID の一覧（リソース）。渡す側は `databases` でこの ID を選ぶ |
-| space のグループの項目 | その DB に入るための agent 用ユーザーとパスワード |
+**接続 ＝ DB ＋ 役割（DB ユーザー）** とする。どのクエリを実行できるか（どの表・列・関数を使えるか）は DB ユーザーの権限で決まるので、役割の違いは DB ユーザーの違いとして表す。
 
-オントロジーや上限は「DB そのもの」に付くので、どの space から使っても同じものを使う。
+| 置き場所 | 持つもの |
+|---|---|
+| database-mcp の設定（正） | DB の ID（例：`sales-db`）、エンジン、ホスト・ポート・データベース、オントロジーの場所、作業用 DB のプロファイル。DB ごとの **役割** の一覧（役割の ID、対応する DB ユーザー名、役割ごとの上限（`limits` の最大）、説明） |
+| 認可サーバー（API の登録） | 接続の ID の一覧（`<DB の ID>:<役割の ID>`。リソース）。渡す側は `connections` で選ぶ。1 つの許可に複数の接続を入れてよい |
+| space のグループの項目 | 役割ごとの DB ユーザーのパスワード（属性にホスト・ポート・データベース・ユーザー名） |
+| DB | 役割ごとの DB ユーザーの権限（GRANT）。どの表・列・関数を使えるかの正（プロジェクトの責任） |
+
+- オントロジーは「DB そのもの」に付き、どの役割・どの space から使っても同じものを使う。ただし探索ツールは、**その役割の DB ユーザーが権限を持つ表・列だけ** を見せる（権限は DB に問い合わせる。PostgreSQL なら `has_table_privilege`・`has_column_privilege`）。agent が使えない表を探して時間を使わないため。
+- 負荷の上限は役割ごとに持てる（例：集計用の役割は、スキャン行数の上限を大きくする）。
+- ツールは接続を引数に取る（例：`query_run(connection: "sales-db:analyst", sql)`）。許可にない接続は範囲外。
+- 役割を足すときは、DB ユーザーを作って権限を付け（プロジェクト）、database-mcp の設定に役割を足し（登録し直しで認可サーバーに伝わる）、space のグループに項目を預ける。
 
 ## 5. 知らせと状態の問い合わせ（ADR-015 の 5）
 
@@ -105,7 +114,7 @@ database-mcp は認可サーバーに「受け手の API」として登録する
 | 識別子（`aud`） | `https://database-mcp.<dmz のドメイン>`（登録後は変えられない） |
 | スコープ | 未定（一時トークンの宛先としてだけ使うなら最小限） |
 | 受け付ける操作の形 | §3.1 の `type` と JSON Schema、上限 |
-| リソースの ID の一覧 | 設定にある DB の ID（§4.3）と作業用 DB のプロファイル |
+| リソースの ID の一覧 | 設定にある接続（`<DB の ID>:<役割の ID>`。§4.3）と作業用 DB のプロファイル |
 | 知らせの先 | `https://database-mcp.<dmz のドメイン>/grant-events` |
 
 - 起動時と設定変更時に、database-mcp 自身のシステムユーザーで登録し直す（L1 が行う）。登録は「できることの宣言」で、許可ではない。
@@ -126,7 +135,7 @@ database-mcp は認可サーバーに「受け手の API」として登録する
 {
   "ts": "2026-12-07T09:00:00.123Z", "record_id": "r_123",
   "grant_id": "g_abc", "requester": "systemuser:space-sales",
-  "mcp": "database-mcp", "tool": "query_run", "database": "sales-db",
+  "mcp": "database-mcp", "tool": "query_run", "connection": "sales-db:analyst", "db_user": "agent_sales_analyst",
   "decision": "allow",                 // allow | deny | shadow_deny
   "reason": null,
   "detail": { "query": "SELECT order_date, sum(amount) FROM orders GROUP BY 1",

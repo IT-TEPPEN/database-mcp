@@ -30,9 +30,9 @@ sequenceDiagram
   participant A as 認可サーバー
   M->>A: POST /oauth2/token（client_credentials、private_key_jwt）
   A-->>M: database-mcp 自身のトークン
-  M->>A: API の登録し直し（操作の形・DB の ID の一覧・知らせの先）
+  M->>A: API の登録し直し（操作の形・接続（DB と役割）の一覧・知らせの先）
   M->>A: GET JWKS（一時トークンの署名の確かめ用）
-  Note over A: 渡す側は、登録された形と DB の ID から<br/>許可の authorization_details を決める
+  Note over A: 渡す側は、登録された形と接続の一覧から<br/>許可の authorization_details を決める
 ```
 
 ## 3. 許可と一時トークン
@@ -65,7 +65,7 @@ sequenceDiagram
   end
   M->>M: ツールと引数が範囲内か（L1）、limits を DB ごとの上限に丸める
   alt 資格情報のキャッシュがない・切れた
-    M->>A: GET /api/v3/secrets（種類 db:postgres、属性 host/port/database で選ぶ）
+    M->>A: GET /api/v3/secrets（種類 db:postgres、属性 host/port/database/user で選ぶ）
     A-->>M: ユーザー名・パスワード・版・キャッシュしてよい秒数
   end
   M->>D: EXPLAIN（推定スキャン行数・コスト）
@@ -151,7 +151,7 @@ sequenceDiagram
   M->>A: GET /api/v3/secrets（database-mcp を動かすチームの項目。自身のトークンで。使い方 ②）
   M->>W: CREATE ROLE / CREATE DATABASE scratch_<grant_id>
   M-->>S: 作成済み
-  S->>M: scratch_copy(sales-db, SELECT …, target)
+  S->>M: scratch_copy(sales-db:analyst, SELECT …, target)
   M->>P: EXPLAIN → 範囲内なら COPY (SELECT …) TO STDOUT
   M->>W: COPY target FROM STDIN（行数・容量の上限内）
   M-->>S: コピー件数
