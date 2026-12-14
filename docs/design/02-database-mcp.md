@@ -4,7 +4,7 @@
 
 | 要素 | 役割 |
 |---|---|
-| Auth | トークン検証、交換クライアント、交換結果キャッシュ、イベント受信（[01](01-shared-contract.md)） |
+| ポートとアダプタ | 認可まわり（許可・資格情報・知らせ・記録の出し先）はポートの外。dev と auth（L1・L2）のアダプタ（[08](08-core-and-boundaries.md)） |
 | Project Registry | プロジェクト設定（Git 管理の YAML）の読み込み |
 | Connection Manager | 接続ごと・資格情報バージョンごとの接続プール。ローテーション時に張り替え |
 | Query Pipeline | 静的解析 → 実行計画 → 範囲の判定 → 実行（§4） |
@@ -16,28 +16,26 @@
 ## 2. プロジェクト設定
 
 ```yaml
-# projects/sales-analytics.yaml
-id: sales-analytics
-connections:
-  - id: prod-pg
+# databases.yaml（DB の ID ごとの設定。資格情報は持たない）
+databases:
+  - id: sales-db
     engine: postgres
     host: replica.sales.internal     # 参照はリードレプリカを推奨
     database: sales
-    credential_ref: prod-pg          # 実体は認可サーバー側。ここには参照のみ
-  - id: legacy-mssql
+    # 資格情報は space のグループの項目（db:postgres）から、host/port/database の一致で取り出す
+  - id: legacy-sales-db
     engine: sqlserver
     host: legacy.internal
     database: LegacySales
-    credential_ref: legacy-mssql
-ontology: ontology/sales-analytics/   # 03 を参照
+ontology: ontology/                  # DB の ID ごと。03 を参照
 limits:                              # 下流を守る既定値と上限（プロジェクトが設定）
   mode: shadow                       # shadow | enforce
-  # セッションごとの値は交換結果の constraints で受け取り、ここの値を上限とする
+  # 許可ごとの値は authorization_details の limits で受け取り、ここの値を上限とする
   max_rows_returned: 10000
   max_bytes_returned: 5MB
   statement_timeout: 30s
   max_estimated_rows_scanned: 10_000_000
-  max_concurrency_per_session: 2
+  max_concurrency: 2
 scratch_profiles:
   - id: pg-same-dialect
     engine: postgres
@@ -66,7 +64,7 @@ agent に見せない表・列があるなら、それは **DB 側の権限（GR
 | | `query_run(connection, sql, budget?)` | 範囲内なら実行し、ハンドル＋要約を返す |
 | | `result_fetch(handle, offset, limit, columns?)` | 結果を指定範囲だけ取得 |
 | | `result_profile(handle, columns?)` | 列ごとの統計（件数・NULL 率・最小最大・頻出値） |
-| 作業用 DB | `scratch_create(profile)` | セッション専用 DB を払い出す |
+| 作業用 DB | `scratch_create(profile)` | 許可ごとの DB を払い出す |
 | | `scratch_copy(source_connection, sql, target_table)` | 本番から作業用 DB へコピー（行数・容量の上限内） |
 | | `scratch_exec(sql, budget?)` | 作業用 DB で任意の SQL（DDL/DML 可）。結果はハンドル |
 | | `scratch_drop()` | 作業用 DB を破棄 |
@@ -126,7 +124,7 @@ SQL Server:
 ### ③ 範囲の判定
 
 下流（本番 DB）を守る操作の安全性の確保は database-mcp の役割である（[01 §1.1](01-shared-contract.md)）。
-負荷の範囲（スキャン行数・コスト・返す行数・時間）の値は、利用者がセッションごとのパラメータ（交換結果の `constraints`）で決め、プロジェクト設定の上限を超えない範囲で適用する。
+負荷の範囲（スキャン行数・コスト・返す行数・時間）の値は、渡す側が許可ごとのパラメータ（`authorization_details` の `limits`）で決め、database-mcp の設定（DB ごと）の上限を超えない範囲で適用する。
 既定値の目安は、接続登録時の事前調査（[03 §4](03-semantic-layer.md)）で得た統計から出す。
 
 | 結果 | 例 |
@@ -140,16 +138,16 @@ SQL Server:
 ### ④ 実行
 
 - PostgreSQL: `BEGIN READ ONLY` → `SET LOCAL statement_timeout / lock_timeout / idle_in_transaction_session_timeout` → カーソルで取得し、行数・バイト数の上限で打ち切る
-- 接続の `application_name` にセッション ID を入れる（DB 側ログと突き合わせ）
-- SQL Server: 読み取り専用ユーザー（`db_datareader` と必要な `DENY`）、可用性グループがあれば `ApplicationIntent=ReadOnly`、`SET LOCK_TIMEOUT`、クエリタイムアウト。セッション ID は `CONTEXT_INFO` 等に入れる
-- セッション失効イベントを受けたら実行中クエリを取り消す（PG: `pg_cancel_backend`、SQL Server: 取り消し要求 / `KILL`）
+- 接続の `application_name` に `grant_id` を入れる（DB 側ログと突き合わせ）
+- SQL Server: 読み取り専用ユーザー（`db_datareader` と必要な `DENY`）、可用性グループがあれば `ApplicationIntent=ReadOnly`、`SET LOCK_TIMEOUT`、クエリタイムアウト。`grant_id` は `CONTEXT_INFO` 等に入れる
+- 許可が終わった知らせを受けたら実行中クエリを取り消す（PG: `pg_cancel_backend`、SQL Server: 取り消し要求 / `KILL`）
 - 結果は Result Store に流し込む。記録にはクエリ本文・返した列名・行数を残す（データそのものは残さない）
 
 ## 5. 結果ストア
 
-- キー: `sid` + ハンドル。別セッションからは参照不可
-- 保持: セッション終了 or TTL で削除
-- 上限: セッションあたりの件数・容量
+- キー: `grant_id` + ハンドル。別の許可からは参照不可
+- 保持: 許可の終了 or TTL で削除
+- 上限: 許可あたりの件数・容量
 - フェーズ 1 は単一タスク内（メモリ＋ローカル一時ファイル）。複数台構成時に共有ストア（Redis / S3 等）へ移す。インターフェースは最初から抽象化しておく
 
 ## 6. 作業用 DB（scratch DB）
@@ -164,11 +162,11 @@ SQL Server:
 
 | 項目 | 方式 |
 |---|---|
-| 払い出し | 作業用インスタンスに `CREATE DATABASE scratch_<sid>`。セッション専用のロール（非スーパーユーザー、パスワードは MCP だけが持つ）を所有者にする |
+| 払い出し | 作業用インスタンスに `CREATE DATABASE scratch_<grant_id>`。許可ごとのロール（非スーパーユーザー、パスワードは MCP だけが持つ）を所有者にする |
 | スキーマ複製 | コピー対象テーブルの定義を元 DB のカタログから生成（列・型・制約・インデックス）。`pg_dump --schema-only` の利用も選択肢 |
 | データ複製 | 元 DB で `COPY (SELECT ...) TO STDOUT` → 作業用 DB に `COPY FROM STDIN`（MCP が中継）。行数・容量の上限あり。コピー元の読み取りは agent 用 DB ユーザーの権限の範囲 |
 | 制限 | `dblink` / `postgres_fdw` 等の拡張は使わせない、`COPY ... PROGRAM` 不可（非スーパーユーザー）、インスタンスから外部へのネットワーク経路なし、容量は定期監視で上限超過時に書き込み停止 |
-| 破棄 | `scratch_drop`、セッション終了イベント、TTL 掃除のいずれか |
+| 破棄 | `scratch_drop`、許可の終了の知らせ、定期掃除（消す前に許可の状態を問い合わせる）のいずれか |
 
 ### SQL Server（後のフェーズ）
 
@@ -176,11 +174,11 @@ SQL Server:
 
 ### DuckDB（後のフェーズ）
 
-分析用。MCP プロセス内または専用ワーカーで、セッションごとのファイルとして作る。DB をまたぐ結合もここで行う。
+分析用。MCP プロセス内または専用ワーカーで、許可ごとのファイルとして作る。DB をまたぐ結合もここで行う。
 
 ## 7. 運用
 
 - ECS の常駐タスク。通知用の長いストリームを保つ（ALB アイドルタイムアウトに注意）
-- 認可サーバーとは mTLS
-- 本番 DB への接続は読み取りレプリカを推奨。同時実行数をセッション単位・全体で制限
+- 認可サーバーとは `private_key_jwt` と送り元の制限（L1・L2 が扱う）
+- 本番 DB への接続は読み取りレプリカを推奨。同時実行数を許可ごと・全体で制限
 - メトリクス: 判定結果の内訳、範囲外の理由、推定と実行の乖離、トークン消費（応答サイズ）
